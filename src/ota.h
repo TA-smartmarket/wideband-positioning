@@ -262,13 +262,27 @@ inline void otaCheckNow(bool force = false)
 
             size_t got = 0;
             uint32_t lastLog2 = 0;
+            // Give up only when NO new byte has arrived for 15 s. Asking
+            // connected() during a pause is not reliable: it can report false
+            // while the data is still on its way (stale errno in WiFiClient),
+            // and over the internet (~50 ms round trip, online server) such
+            // pauses are frequent, so 1.0.36 aborted the update half-way.
+            size_t seen = 0;
+            uint32_t lastRx = millis();
             while (got < (size_t)len) {
                 const size_t want = min(CHUNK, (size_t)len - got);
-                if (stream->available() < want) {
-                    if (!dlHttp.connected() && stream->available() == 0) break;
+                const size_t avail = stream->available();
+                if (avail != seen) { seen = avail; lastRx = millis(); }
+                if (avail < want) {
+                    if (millis() - lastRx > 15000) {
+                        Serial.printf("[ota] no data for 15 s at %u/%d\n", (unsigned)got, len);
+                        break;
+                    }
                     vTaskDelay(pdMS_TO_TICKS(5));
                     continue;
                 }
+                seen = 0;
+                lastRx = millis();
                 const size_t n = stream->readBytes(mem, want);
                 if (n == 0) break;
                 if (Update.write(mem, n) != n) {

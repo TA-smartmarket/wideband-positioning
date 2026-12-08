@@ -43,7 +43,8 @@ Total: 10 PDF (~32 MB + ~3 MB, tidak ikut di-commit — lihat `.gitignore`).
 | Tren & peta riset | #10 | SMS + SLR, bibliometrik, taksonomi metrik, celah riset UWB indoor tag localization |
 | Dataset & protokol | #5 | ADS-TWR, dataset CIR, arsitektur MQTT |
 
-Tabel review lengkap (format 8 kolom): [`../Jurnal_UWB_Indoor_Positioning.docx`](../Jurnal_UWB_Indoor_Positioning.docx)
+Tabel review lengkap (format 8 kolom) ada di `docs/dosen/07_tabel-jurnal/`
+(hanya di laptop, tidak ikut git).
 
 ## Unduh ulang semua PDF
 
