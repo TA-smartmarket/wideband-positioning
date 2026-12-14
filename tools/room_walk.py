@@ -3,6 +3,8 @@
     python tools/room_walk.py               # 30 runs + figure + animation
     python tools/room_walk.py --runs 10 --no-anim
     python tools/room_walk.py --room 2.5x2.5 --name ruang_250x250   # another room
+    python tools/room_walk.py --scene room.json --name ruang_besar \
+        --poll-ms 220,240 --answer-p 0.56 --noise 0.03 --delay 0.70,1.55   # its measured radio
 
 The room, the anchor positions and heights and the tag height come from the
 server's floor plan (server/scene.json): now 2.4 x 1.85 m, an anchor in every
@@ -128,23 +130,30 @@ def route(scene):
     return wt.route_segs(waypoints(scene), ACCEL)
 
 
-def radio(scene, segs, rng, dur, world):
+def radio_model(model=None):
+    """The radio values above, with what model (from the command line) overrides."""
+    return {"poll_ms": POLL_MS, "answer_p": ANSWER_P, "noise_m": NOISE_M, "delay_m": DELAY,
+            **(model or {})}
+
+
+def radio(scene, segs, rng, dur, world, model=None):
     """Every range the hardware would measure on this walk."""
+    m = radio_model(model)
     anchors, tz = scene["anchors"], float(scene.get("tag_z", 1.1))
-    delay = {a["id"]: rng.uniform(*DELAY) for a in anchors}
+    delay = {a["id"]: rng.uniform(*m["delay_m"]) for a in anchors}
     body = rng.uniform(*BODY) if world == "orang" else None
     ex = []
-    t = rng.uniform(0, POLL_MS[0])
+    t = rng.uniform(0, m["poll_ms"][0])
     while t < dur * 1000:
         for i, a in enumerate(anchors):
-            if rng.random() > ANSWER_P:
+            if rng.random() > m["answer_p"]:
                 continue
             tm = t + 7 * (2 * i + 1) + LATENCY_MS
             px, py = sim.truth_at(segs, tm / 1000)
             hx, hy = sim.heading_at(segs, tm / 1000)
             ax, ay, az = float(a["x"]), float(a["y"]), float(a.get("z", 2.2))
             d = math.sqrt((px - ax) ** 2 + (py - ay) ** 2 + (tz - az) ** 2)
-            r = d + delay[a["id"]] + rng.gauss(0, NOISE_M)
+            r = d + delay[a["id"]] + rng.gauss(0, m["noise_m"])
             if d < NEAR[0]:
                 r -= NEAR[2] * min(1.0, (NEAR[0] - d) / (NEAR[0] - NEAR[1]))
             un = math.hypot(ax - px, ay - py) or 1.0
@@ -155,7 +164,7 @@ def radio(scene, segs, rng, dur, world):
                 r += rng.uniform(*REFLECT)
             ex.append({"t": tm, "anchor": a["id"], "r": round(r, 2), "behind": behind,
                        "tag_rx": rng.random() >= REPORT_LOSS_P})
-        t += rng.uniform(*POLL_MS)
+        t += rng.uniform(*m["poll_ms"])
     return ex, delay
 
 
@@ -175,11 +184,11 @@ def run(scene, stream, cal=None):
     return rows
 
 
-def make_case(scene, seed, world):
+def make_case(scene, seed, world, model=None):
     segs = route(scene)
     dur = segs[-1][1] + 1.0
     rng = random.Random(seed)
-    ex, delay = radio(scene, segs, rng, dur, world)
+    ex, delay = radio(scene, segs, rng, dur, world, model)
     stream = sim.telemetry_stream(scene, ex, random.Random(rng.random()), dur, "1.0.32")
     crng = random.Random(seed * 7 + 1)
     cal = {aid: v + crng.gauss(0, CAL_SIGMA) for aid, v in sorted(delay.items())}
@@ -258,8 +267,8 @@ def stats(v):
 
 
 def one(job):
-    seed, scene, world = job
-    segs, _ex, stream, cal = make_case(scene, seed, world)
+    seed, scene, world, model = job
+    segs, _ex, stream, cal = make_case(scene, seed, world, model)
     return world, {key: measure(segs, run(scene, stream, cal if key == "cal" else None))
                    for key, _label in VARIANTS}
 
@@ -507,8 +516,8 @@ def animate(scene, demo, world, path_gif, path_mp4, step=0.2, fps=10):
     return step * fps
 
 
-def demo_data(scene, seed=DEMO_SEED, world=DEMO_WORLD):
-    segs, ex, stream, cal = make_case(scene, seed, world)
+def demo_data(scene, seed=DEMO_SEED, world=DEMO_WORLD, model=None):
+    segs, ex, stream, cal = make_case(scene, seed, world, model)
     return segs, ex, {key: run(scene, stream, cal if key == "cal" else None) for key, _ in VARIANTS}
 
 
@@ -520,22 +529,30 @@ def main():
     ap.add_argument("--room", help="WxD (m): an anchor in every corner of this room instead")
     ap.add_argument("--name", default="ruang_uji", help="prefix of the output files")
     ap.add_argument("--no-anim", action="store_true", help="numbers only")
+    # the radio of another room (tools/ranging_rate.py on a recording made there)
+    ap.add_argument("--poll-ms", help="lo,hi: one ranging round (ms)")
+    ap.add_argument("--answer-p", type=float, help="share of rounds an anchor's range arrives in")
+    ap.add_argument("--noise", type=float, help="range noise, 1 sigma (m)")
+    ap.add_argument("--delay", help="lo,hi: antenna delay per anchor (m)")
     a = ap.parse_args()
     scene = load_scene(a.scene)
     if a.room:
         W, D = (float(v) for v in a.room.lower().split("x"))
         scene = corner_scene(W, D, scene)
+    pair = lambda s: tuple(float(v) for v in s.split(","))  # noqa: E731
+    model = {k: v for k, v in (("poll_ms", a.poll_ms and pair(a.poll_ms)), ("answer_p", a.answer_p),
+                               ("noise_m", a.noise), ("delay_m", a.delay and pair(a.delay)))
+             if v is not None}
     with Pool(8) as pool:
-        results = pool.map(one, [(a.seed + k, scene, w) for w, _ in WORLDS for k in range(a.runs)])
+        results = pool.map(one, [(a.seed + k, scene, w, model) for w, _ in WORLDS for k in range(a.runs)])
     S = summarize(results)
     segs = route(scene)
     info = {"runs": a.runs, "seed": a.seed, "room": scene["room"], "tag_z": scene.get("tag_z"),
             "anchors": [{k: x[k] for k in ("id", "x", "y", "z")} for x in scene["anchors"]],
             "route_m": sum(math.dist(s[2], s[3]) for s in segs), "route_s": segs[-1][1],
             "stops": sum(1 for s in segs if s[2] == s[3]),
-            "model": {"poll_ms": POLL_MS, "answer_p": ANSWER_P, "noise_m": NOISE_M, "delay_m": DELAY,
-                      "near": NEAR, "body_m": BODY, "reflect_p": REFLECT_P, "reflect_m": REFLECT,
-                      "cal_sigma_m": CAL_SIGMA}}
+            "model": {**radio_model(model), "near": NEAR, "body_m": BODY, "reflect_p": REFLECT_P,
+                      "reflect_m": REFLECT, "cal_sigma_m": CAL_SIGMA}}
     OUT.mkdir(parents=True, exist_ok=True)
     (OUT / f"{a.name}.json").write_text(json.dumps({**info, "summary": S}, indent=1), encoding="utf-8")
     print(f"rute {info['route_m']:.1f} m, {info['route_s']:.0f} s, {info['stops']} titik berhenti; "
@@ -552,7 +569,7 @@ def main():
                   f"{r['all']['cep95'] * 100:6.1f} {r['all']['max'] * 100:6.1f} {r['spread'] * 100:6.2f} "
                   f"{r['valid'] * 100:5.0f}% {r['release']:7.2f} {r['release_max']:5.1f}")
     if not a.no_anim:
-        demos = {world: demo_data(scene, world=world) for world, _wl in WORLDS}
+        demos = {world: demo_data(scene, world=world, model=model) for world, _wl in WORLDS}
         fig_summary(scene, S, demos[DEMO_WORLD], a.runs, OUT / f"{a.name}_ringkasan.png")
         for world, _wl in WORLDS:
             speed = animate(scene, demos[world], world, OUT / f"{a.name}_animasi_{world}.gif",

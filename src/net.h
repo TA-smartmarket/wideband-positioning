@@ -11,9 +11,12 @@
 #include <WiFi.h>
 #include <WebServer.h>
 #include <HTTPClient.h>
+#include <WiFiClientSecure.h>
 #include <PubSubClient.h>
 #include <ArduinoJson.h>
+#include <time.h>
 #include "config.h"
+#include "mqtt_ca.h"
 
 // ---- JSON helpers (shared with main.cpp) ----------------------------------
 //
@@ -44,8 +47,9 @@ struct Net {
 extern Config cfg;
 extern Net    net;
 
-extern WiFiClient   g_wifi_client;
-extern PubSubClient g_mqtt;
+extern WiFiClient       g_wifi_client;
+extern WiFiClientSecure g_tls_client;   // MQTTS
+extern PubSubClient     g_mqtt;
 extern WebServer    g_portal;
 
 // implemented in main.cpp
@@ -134,12 +138,54 @@ inline void mqttCallback(char *t, byte *payload, unsigned int len)
     }
 }
 
+// ---- MQTTS ------------------------------------------------------------------
+//
+// Port 8883 means MQTT over TLS. The broker's certificate is checked against
+// the Let's Encrypt roots in mqtt_ca.h, and that check needs the real date (a
+// certificate is only valid between two dates), so the clock is set over NTP
+// before the first TLS connect. Host, user, password and base topic are set the
+// usual way (serial, setup portal or server config).
+constexpr uint16_t MQTTS_PORT = 8883;
+
+inline bool mqttUsesTls() { return cfg.mqtt_port == MQTTS_PORT; }
+
+// true once NTP has given the clock a real date (it starts at 1970)
+inline bool clockIsSet() { return time(nullptr) > 1700000000; }
+
+inline void ntpStart()
+{
+    static bool started = false;
+    if (started) return;
+    started = true;
+    configTime(0, 0, "pool.ntp.org", "time.google.com");   // UTC: only the date matters
+    Serial.println("[ntp] syncing the clock for TLS");
+}
+
 inline void mqttEnsureConnected()
 {
     if (!cfg.mqtt_enabled || !net.wifi_up || cfg.mqtt_host[0] == 0) return;
     if (g_mqtt.connected()) { net.mqtt_up = true; return; }
-    if (millis() - net.last_retry < 3000) return;
+    net.mqtt_up = false;
+    // A failed connect blocks the loop (TCP timeout, or the TLS handshake), so
+    // the wait doubles after each failure: 3 s, 6 s, ... up to 60 s.
+    static unsigned long retry_ms = 3000;
+    if (millis() - net.last_retry < retry_ms) return;
     net.last_retry = millis();
+
+    const bool tls = mqttUsesTls();
+    if (tls) {
+        ntpStart();
+        if (!clockIsSet()) {
+            Serial.println("[mqtt] waiting for the NTP clock before TLS");
+            return;
+        }
+        static bool ca_set = false;
+        if (!ca_set) {
+            g_tls_client.setCACert(MQTT_ROOT_CA);
+            g_tls_client.setHandshakeTimeout(10);
+            ca_set = true;
+        }
+    }
 
     // PubSubClient's default buffer is 256 bytes. A telemetry batch (and the
     // config the server pushes) is several times that, and publish() simply
@@ -149,6 +195,8 @@ inline void mqttEnsureConnected()
 
     char id[24];
     deviceId(cfg, id, sizeof(id));
+    g_mqtt.setClient(tls ? static_cast<Client &>(g_tls_client)
+                         : static_cast<Client &>(g_wifi_client));
     g_mqtt.setServer(cfg.mqtt_host, cfg.mqtt_port);
     g_mqtt.setCallback(mqttCallback);
     bool ok = cfg.mqtt_user[0]
@@ -156,7 +204,16 @@ inline void mqttEnsureConnected()
                   : g_mqtt.connect(id);
 
     net.mqtt_up = ok;
-    if (!ok) return;
+    if (!ok) {
+        char err[96] = "";
+        if (tls) g_tls_client.lastError(err, sizeof(err));
+        Serial.printf("[mqtt] connect to %s:%u failed (state %d)%s%s, retry in %lu s\n",
+                      cfg.mqtt_host, (unsigned)cfg.mqtt_port, g_mqtt.state(),
+                      err[0] ? ", TLS: " : "", err, retry_ms / 1000);
+        retry_ms = retry_ms >= 30000 ? 60000 : retry_ms * 2;
+        return;
+    }
+    retry_ms = 3000;
 
     char t[80];
     topicConfig(t, sizeof(t));
@@ -168,7 +225,8 @@ inline void mqttEnsureConnected()
     snprintf(t, sizeof(t), "%s/status/%s-%u", cfg.mqtt_base, roleName(cfg.role), (unsigned)cfg.id);
     String st = String("{\"online\":true,\"fw\":\"") + FW_VERSION + "\"}";
     g_mqtt.publish(t, st.c_str(), true);
-    Serial.printf("[mqtt] connected to %s:%u\n", cfg.mqtt_host, cfg.mqtt_port);
+    Serial.printf("[mqtt] connected to %s:%u%s\n", cfg.mqtt_host, cfg.mqtt_port,
+                  tls ? " (TLS)" : "");
 }
 
 inline void mqttLoop()

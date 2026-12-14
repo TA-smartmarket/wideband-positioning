@@ -30,8 +30,9 @@
 Config cfg;
 Net    net;
 
-WiFiClient   g_wifi_client;
-PubSubClient g_mqtt(g_wifi_client);
+WiFiClient       g_wifi_client;
+WiFiClientSecure g_tls_client;            // MQTTS (port 8883), see net.h
+PubSubClient     g_mqtt(g_wifi_client);   // client swapped per connect
 WebServer    g_portal(80);
 WebServer    g_ota(3232);
 bool         ota_busy = false;   // set while an OTA download is running
@@ -888,8 +889,9 @@ void printHelp()
         "  site <name>          set site name\n"
         "  wifi <ssid> <pass>   set WiFi credentials\n"
         "  server <url>         e.g. server http://192.168.1.10:8080\n"
-        "  mqtt <host> [port]   enable MQTT (port default 1883)\n"
+        "  mqtt <host> [port]   enable MQTT (port default 1883; 8883 = MQTTS/TLS)\n"
         "  mqtt off             disable MQTT\n"
+        "  mqttuser <user> <pass>  MQTT login (mqttuser - = none)\n"
         "  base <topic>         MQTT base topic (default uwb/home)\n"
         "  pos <x> <y> [z]      anchor position in metres (anchor only)\n"
         "  room <w> <h>         room size in metres\n"
@@ -919,8 +921,12 @@ void printConfig()
     apSsid(ap, sizeof(ap));
     Serial.printf("setup ap   : %s  ch%u\n", ap, (unsigned)apChannel());
     Serial.printf("server     : %s\n", cfg.server_url[0] ? cfg.server_url : "(not set)");
-    Serial.printf("mqtt       : %s %s:%u\n", cfg.mqtt_enabled ? "on" : "off",
-                  cfg.mqtt_host, (unsigned)cfg.mqtt_port);
+    Serial.printf("mqtt       : %s %s:%u%s%s%s\n", cfg.mqtt_enabled ? "on" : "off",
+                  cfg.mqtt_host, (unsigned)cfg.mqtt_port,
+                  cfg.mqtt_port == MQTTS_PORT ? " (TLS)" : "",
+                  cfg.mqtt_user[0] ? "  user " : "", cfg.mqtt_user);
+    if (cfg.mqtt_port == MQTTS_PORT)
+        Serial.printf("clock      : %s\n", clockIsSet() ? "set (NTP)" : "not set yet");
     Serial.printf("base topic : %s\n", cfg.mqtt_base);
     Serial.printf("position   : %.2f %.2f %.2f\n", cfg.pos_x, cfg.pos_y, cfg.pos_z);
     Serial.printf("room       : %.2f x %.2f m\n", cfg.room_w, cfg.room_h);
@@ -981,6 +987,12 @@ void handleSerial()
             if (a2) cfg.mqtt_port = (uint16_t)atoi(a2);
             cfg.mqtt_enabled = true;
             Serial.println("mqtt set");
+        }
+        else if (!strcmp(cmd, "mqttuser") && a1) {
+            const bool none = !strcmp(a1, "-");
+            snprintf(cfg.mqtt_user, sizeof(cfg.mqtt_user), "%s", none ? "" : a1);
+            snprintf(cfg.mqtt_pass, sizeof(cfg.mqtt_pass), "%s", (none || !a2) ? "" : a2);
+            Serial.println(none ? "mqtt login cleared" : "mqtt login set");
         }
         else if (!strcmp(cmd, "base") && a1) snprintf(cfg.mqtt_base, sizeof(cfg.mqtt_base), "%s", a1);
         else if (!strcmp(cmd, "pos") && a1 && a2) {
@@ -1060,7 +1072,10 @@ void portalRegister()
         h += "<label>WiFi password</label><input name=wpass type=password value='" + String(cfg.wifi_pass) + "'>";
         h += "<label>Server URL</label><input name=surl placeholder='http://192.168.1.10:8080' value='" + String(cfg.server_url) + "'>";
         h += "<label>MQTT host</label><input name=mqhost value='" + String(cfg.mqtt_host) + "'>";
-        h += "<label>MQTT port</label><input name=mqport type=number value=" + String(cfg.mqtt_port) + ">";
+        h += "<label>MQTT port (8883 = TLS)</label><input name=mqport type=number value=" + String(cfg.mqtt_port) + ">";
+        h += "<label>MQTT user</label><input name=mquser value='" + String(cfg.mqtt_user) + "'>";
+        h += "<label>MQTT password</label><input name=mqpass type=password placeholder='"
+             + String(cfg.mqtt_pass[0] ? "(unchanged)" : "") + "'>";
         h += "<label>MQTT base topic</label><input name=mqbase value='" + String(cfg.mqtt_base) + "'>";
         h += "<label>Anchor X (m)</label><input name=px type=number step=0.01 value=" + String(cfg.pos_x, 2) + ">";
         h += "<label>Anchor Y (m)</label><input name=py type=number step=0.01 value=" + String(cfg.pos_y, 2) + ">";
@@ -1084,6 +1099,13 @@ void portalRegister()
         snprintf(cfg.mqtt_host, sizeof(cfg.mqtt_host), "%s", g_portal.arg("mqhost").c_str());
         cfg.mqtt_enabled = cfg.mqtt_host[0] != 0;
         if (g_portal.arg("mqport").toInt() > 0) cfg.mqtt_port = (uint16_t)g_portal.arg("mqport").toInt();
+        if (g_portal.hasArg("mquser")) {
+            snprintf(cfg.mqtt_user, sizeof(cfg.mqtt_user), "%s", g_portal.arg("mquser").c_str());
+            if (!cfg.mqtt_user[0]) cfg.mqtt_pass[0] = 0;          // no user -> no login
+        }
+        // empty field keeps the stored password (it is never sent back to the form)
+        if (g_portal.arg("mqpass").length())
+            snprintf(cfg.mqtt_pass, sizeof(cfg.mqtt_pass), "%s", g_portal.arg("mqpass").c_str());
         snprintf(cfg.mqtt_base, sizeof(cfg.mqtt_base), "%s", g_portal.arg("mqbase").c_str());
         cfg.pos_x = g_portal.arg("px").toFloat();
         cfg.pos_y = g_portal.arg("py").toFloat();

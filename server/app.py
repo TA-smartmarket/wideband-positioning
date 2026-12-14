@@ -67,8 +67,30 @@ NAV_STALE_MS = 1500   # a navigation position older than this is not valid
 # tag's robust ranging round as uwb.robust_round. None = not pushed at all, so
 # every node keeps its own setting (default off).
 ROBUST_ROUND = None
+# --move-devices-to URL: every config reply carries server.url = URL, so each
+# node that polls this server stores the new address, restarts and from then on
+# reports to that server (e.g. the online one). Only the address is sent: WiFi,
+# UWB mode and placement on the node stay as they are. None = not sent.
+MOVE_TO_URL = None
+# --push-mqtt tag-1,anchor-2: for --push-mqtt-minutes after start, the config
+# reply of these devices carries this server's MQTT host and login, so they
+# switch from REST to MQTT (and fall back to REST on their own when MQTT is
+# down). The config endpoint is plain HTTP without login, so the login is only
+# there for this short window, and a device drops off the list as soon as it
+# shows up on the broker. Empty set = nothing is sent.
+PUSH_MQTT_IDS = set()
+PUSH_MQTT_UNTIL = 0
 
-RANGES = {}           # (anchor_id, tag_id) -> {"range","rx","fp","q","ts"}
+
+def mqtt_push_block(key):
+    """MQTT settings + login for `key` while the --push-mqtt window is open."""
+    if key not in PUSH_MQTT_IDS or now_ms() > PUSH_MQTT_UNTIL or not cfg["mqtt"]["host"]:
+        return None
+    m = cfg["mqtt"]
+    return {"enabled": True, "host": m["host"], "port": m["port"],
+            "user": m["user"], "password": m["password"], "base_topic": m["base_topic"]}
+
+RANGES = {}          # (anchor_id, tag_id) -> {"range","rx","fp","q","ts"}
 TAG_POS = {}          # tag_id -> {"x","y","conf","amb","ts","src"}
 STATUS = {}           # device_id -> status dict
 SCENE = scene_mod.default_scene()   # room + anchors + obstacles (3D editor)
@@ -331,9 +353,19 @@ def merged_config(role, did):
                    "ota": {"enabled": True, "port": OTA_PORT, "token": ota_token(key)}}
             if ROBUST_ROUND is not None:
                 out["uwb"] = {"robust_round": ROBUST_ROUND}
+            if MOVE_TO_URL:
+                out["server"] = {"url": MOVE_TO_URL}
+            push = mqtt_push_block(key)
+            if push:
+                out["mqtt"] = push
             return out
         if ROBUST_ROUND is not None:
             cfg.setdefault("uwb", {})["robust_round"] = ROBUST_ROUND
+        if MOVE_TO_URL:
+            cfg["server"]["url"] = MOVE_TO_URL
+        push = mqtt_push_block(key)
+        if push:
+            cfg["mqtt"] = push
         # never push empty credentials back — that would wipe the device
         if not cfg["wifi"]["ssid"]:
             cfg.pop("wifi", None)
@@ -707,6 +739,26 @@ def mqtt_on_message(client, userdata, msg):
         dev = topic[len(f"{base}/status/"):]
         if isinstance(payload, dict):
             handle_status(dev, payload)
+            # it reached the broker, so it has the login: stop sending it
+            if dev in PUSH_MQTT_IDS:
+                PUSH_MQTT_IDS.discard(dev)
+                print(f"[mqtt] {dev} is on MQTT, login no longer sent to it")
+
+
+def mqtt_on_connect(client, userdata, flags, reason_code, properties):
+    """Every (re)connect: the broker forgets our topics when it restarts."""
+    if reason_code.is_failure:
+        print(f"[mqtt] broker refused the connection: {reason_code}")
+        return
+    base = cfg['mqtt']['base_topic']
+    client.subscribe([(f"{base}/range", 0), (f"{base}/telemetry", 0),
+                      (f"{base}/status/+", 1)])
+    print(f"[mqtt] listening {'mqtts' if cfg['mqtt'].get('tls') else 'mqtt'}://"
+          f"{cfg['mqtt']['host']}:{cfg['mqtt']['port']} base '{base}'")
+
+
+def mqtt_on_disconnect(client, userdata, flags, reason_code, properties):
+    print(f"[mqtt] disconnected ({reason_code}), trying again")
 
 
 def mqtt_start():
@@ -716,14 +768,17 @@ def mqtt_start():
     mqtt_client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2)
     if cfg['mqtt']['user']:
         mqtt_client.username_pw_set(cfg['mqtt']['user'], cfg['mqtt']['password'])
+    if cfg['mqtt'].get('tls'):
+        # MQTTS: system CA store, so the broker certificate and its name are checked
+        mqtt_client.tls_set()
     mqtt_client.on_message = mqtt_on_message
-    base = cfg['mqtt']['base_topic']
+    mqtt_client.on_connect = mqtt_on_connect
+    mqtt_client.on_disconnect = mqtt_on_disconnect
+    mqtt_client.reconnect_delay_set(min_delay=1, max_delay=15)
     try:
-        mqtt_client.connect(cfg['mqtt']['host'], cfg['mqtt']['port'], keepalive=30)
-        mqtt_client.subscribe([(f"{base}/range", 0), (f"{base}/telemetry", 0),
-                               (f"{base}/status/+", 1)])
+        # async: a broker that is not up yet (server reboot) is tried again
+        mqtt_client.connect_async(cfg['mqtt']['host'], cfg['mqtt']['port'], keepalive=30)
         mqtt_client.loop_start()
-        print(f"[mqtt] listening {cfg['mqtt']['host']}:{cfg['mqtt']['port']} base '{base}'")
     except Exception as e:
         print(f"[mqtt] failed to start: {e}")
 
@@ -1716,26 +1771,62 @@ cfg = {"mqtt": {"base_topic": "uwb/home", "host": "", "port": 1883,
 
 def main():
     ap = argparse.ArgumentParser(description="ESP32 UWB positioning server")
+    ap.add_argument("--host", default="0.0.0.0",
+                    help="address to listen on; 127.0.0.1 behind a reverse proxy")
     ap.add_argument("--port", type=int, default=8080)
     ap.add_argument("--token", default="", help="optional bearer token")
     ap.add_argument("--mqtt-host", default="127.0.0.1")
     ap.add_argument("--mqtt-port", type=int, default=1883)
     ap.add_argument("--mqtt-base", default="uwb/home")
     ap.add_argument("--mqtt", type=int, default=1, help="0 = disable mqtt")
+    ap.add_argument("--mqtt-tls", type=int, choices=(0, 1), default=0,
+                    help="1 = MQTTS (TLS, usually port 8883)")
+    # credentials come from the environment so they stay out of the repo and `ps`
+    ap.add_argument("--mqtt-user", default=os.environ.get("MQTT_USER", ""),
+                    help="broker username (default: $MQTT_USER)")
+    ap.add_argument("--mqtt-pass", default=os.environ.get("MQTT_PASS", ""),
+                    help="broker password (default: $MQTT_PASS)")
     ap.add_argument("--robust-round", type=int, choices=(0, 1), default=None,
                     help="experimental: push the tag's robust ranging round (1 on, 0 off); "
                          "not given = not pushed, nodes keep their own setting")
+    ap.add_argument("--move-devices-to", default="", metavar="URL",
+                    help="send this server address to every node that polls, so the "
+                         "nodes move to that server, e.g. http://uwb.103-155-224-184.sslip.io")
+    ap.add_argument("--push-mqtt", default=os.environ.get("UWB_PUSH_MQTT", ""), metavar="IDS",
+                    help="comma-separated device ids (e.g. tag-1,anchor-2): send them this "
+                         "server's MQTT host and login for a few minutes so they switch to "
+                         "MQTT (default: $UWB_PUSH_MQTT)")
+    ap.add_argument("--push-mqtt-minutes", type=float, default=3.0,
+                    help="how long --push-mqtt keeps sending the login (default 3)")
     args = ap.parse_args()
 
-    global ROBUST_ROUND
+    global ROBUST_ROUND, MOVE_TO_URL, PUSH_MQTT_IDS, PUSH_MQTT_UNTIL
     ROBUST_ROUND = None if args.robust_round is None else bool(args.robust_round)
+    move_to = args.move_devices_to.strip().rstrip("/")
+    if move_to:
+        # the firmware speaks plain HTTP only and keeps the URL in 64 bytes
+        if not move_to.startswith("http://") or len(move_to) > 63:
+            ap.error("--move-devices-to needs an http:// address of at most 63 characters")
+        MOVE_TO_URL = move_to
     cfg["port"] = args.port
     cfg["token"] = args.token
     cfg["mqtt"]["host"] = args.mqtt_host
     cfg["mqtt"]["port"] = args.mqtt_port
     cfg["mqtt"]["base_topic"] = args.mqtt_base
+    cfg["mqtt"]["tls"] = bool(args.mqtt_tls)
+    cfg["mqtt"]["user"] = args.mqtt_user
+    cfg["mqtt"]["password"] = args.mqtt_pass
 
-    print(f"[server] http://0.0.0.0:{args.port}" + ("  (token auth)" if args.token else ""))
+    print(f"[server] http://{args.host}:{args.port}" + ("  (token auth)" if args.token else ""))
+    if MOVE_TO_URL:
+        print(f"[server] moving every node that polls to {MOVE_TO_URL}")
+    PUSH_MQTT_IDS = {d.strip() for d in args.push_mqtt.split(",") if d.strip()}
+    if PUSH_MQTT_IDS:
+        if not (cfg["mqtt"]["host"] and cfg["mqtt"]["user"]):
+            ap.error("--push-mqtt needs --mqtt-host and an MQTT login")
+        PUSH_MQTT_UNTIL = now_ms() + int(args.push_mqtt_minutes * 60000)
+        print(f"[server] sending the MQTT host and login to {', '.join(sorted(PUSH_MQTT_IDS))} "
+              f"for {args.push_mqtt_minutes:g} min")
     load_scene()
     configure_engine(reset=True)
     _load_ota_tokens()
@@ -1743,7 +1834,7 @@ def main():
         mqtt_start()
         start_nav_position_push()
 
-    APP.run(host="0.0.0.0", port=args.port, threaded=True)
+    APP.run(host=args.host, port=args.port, threaded=True)
 
 
 if __name__ == "__main__":

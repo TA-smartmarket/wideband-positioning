@@ -223,19 +223,19 @@ def sistem_usulan():
     d.edge(p4, p5)
     d.edge(p5, api)
 
-    app = d.box(10, 606, 390, 74,
-                f"<b>Aplikasi Smart Market</b><br>{small('TA anggota tim lain · peta &amp; posisi troli')}",
+    app = d.box(10, 606, 390, 84,
+                f"<b>Aplikasi Smart Market</b><br>{small('TA anggota tim lain · pencarian produk<br>&amp; rute ke rak dari posisi troli')}",
                 EXT)
     nav = d.box(10, 712, 390, 84,
-                f"<b>Navigasi Otonom Smart Trolley</b><br>{small('TA anggota tim lain · menerima<br>x, y, quality, valid')}",
+                f"<b>Integrasi Smart Market (Node-RED)</b><br>{small('sistem kelompok · menerima posisi troli<br>lewat MQTT untuk dashboard toko')}",
                 EXT)
-    d.edge(p5, app, "", "exitX=0;exitY=0.5;entryX=1;entryY=0.5;strokeColor=#999999;")
-    d.edge(api, nav, "", "exitX=0;exitY=0.5;entryX=1;entryY=0.5;strokeColor=#999999;")
+    d.edge(api, app, "", "exitX=0;exitY=0.25;entryX=1;entryY=0.5;strokeColor=#999999;")
+    d.edge(api, nav, "", "exitX=0;exitY=0.75;entryX=1;entryY=0.5;strokeColor=#999999;")
 
     d.text(10, 490, 400, 110,
            "<b>Keterangan</b><br>"
            "<font color=\"#3a5a8c\">■</font> bagian TA ini   "
-           "<font color=\"#999999\">■</font> TA anggota tim lain<br>"
+           "<font color=\"#999999\">■</font> bagian anggota tim lain<br>"
            f"<font color=\"{RED}\"><b>1–5</b></font> letak perubahan (sama dengan Gambar 1)<br>"
            "<font color=\"#888888\">- - -</font> konfigurasi", fs=14)
 

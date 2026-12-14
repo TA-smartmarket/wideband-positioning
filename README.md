@@ -81,7 +81,8 @@ wideband-positioning/
 │   ├── riset/            # RISET: varian pembanding, sejarah, ide yang tidak dipakai server
 │   ├── algorithm-deep-understanding.md  # riset: detail, studi windowing, catatan bimbingan
 │   ├── hasil-simulasi/   # riset: gambar + Excel studi simulasi
-│   ├── Jurnal_UWB_Indoor_Positioning.docx   # tabel review 10 jurnal
+│   ├── dosen/            # tugas & dokumen untuk dosen (logbook, asesmen, tabel jurnal);
+│   │                     # hanya di laptop, tidak ikut git (.gitignore)
 │   └── papers/           # PDF 10 paper rujukan + README berisi link
 ├── tools/                # build_firmware.py (build + staging OTA), ota_debug.py,
 │                         # evaluate.py (analisis rekaman), report_excel.py (laporan Excel);
@@ -188,8 +189,9 @@ id <1-10>                  set ID device
 site <nama>                nama site/lokasi
 wifi <ssid> <pass>         set WiFi
 server <url>               mis. server http://192.168.1.10:8080
-mqtt <host> [port]         aktifkan MQTT (port default 1883)
+mqtt <host> [port]         aktifkan MQTT (port default 1883; 8883 = MQTTS/TLS)
 mqtt off                   nonaktifkan MQTT
+mqttuser <user> <pass>     login broker MQTT (mqttuser - = tanpa login)
 base <topic>               base topic MQTT (default uwb/home)
 pos <x> <y> [z]            posisi anchor (meter) — khusus anchor
 room <w> <h>               ukuran ruangan (meter)
@@ -213,6 +215,19 @@ pos 0 0
 room 5 4
 save
 ```
+
+Contoh MQTTS ke broker server online (TLS, port 8883). Sertifikat broker
+diperiksa dengan root CA Let's Encrypt di `src/mqtt_ca.h`, dan jam board
+disetel lewat NTP dulu (pemeriksaan sertifikat butuh tanggal yang benar):
+
+```
+mqtt 103-155-224-184.sslip.io 8883
+mqttuser market <password-mqtt>
+save
+```
+
+Pakai nama `103-155-224-184.sslip.io`, bukan IP, karena nama itulah yang
+tertulis di sertifikat.
 
 #### 4c. Lewat Setup Portal (AP)
 Board membuka **AP `UWB-Setup-XXXX`** (4 digit unik per board, tertulis di
@@ -681,9 +696,9 @@ diukur tegak lurus terhadap garis). Protokol lengkap:
   server, **CALF-UWB** (*Correction-Aware Layered Filter for UWB Indoor
   Positioning*: EKF + kalibrasi + mode diam + tolak jarak kepanjangan + gerbang validitas),
   diagram alur, hasil, parameter, dan arti setiap istilah.
-- [`docs/Jurnal_UWB_Indoor_Positioning.docx`](docs/Jurnal_UWB_Indoor_Positioning.docx)
-  — tabel review 10 jurnal (AUTHOR | JUDUL | TAHUN | METODE | ALGORITMA | ALAT |
-  KEKURANGAN | KELEBIHAN) + daftar pustaka APA.
+- `docs/dosen/` — tugas dan dokumen untuk dosen: administrasi TA, Asesmen 1–2,
+  logbook, review paper, proposal IoT, dan tabel review 10 jurnal. Berisi nama,
+  NIM, dan tanda tangan, jadi hanya disimpan lokal dan tidak ikut ke GitHub.
 - [`docs/papers/`](docs/papers/README.md) — 10 PDF paper rujukan; README-nya
   memuat tautan unduh tiap paper dan ringkasan relevansinya ke proyek.
 - [`server/README.md`](server/README.md) — panduan server saja.

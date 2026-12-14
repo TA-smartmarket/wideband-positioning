@@ -20,3 +20,6 @@ contoh_gambar
 
 # recorded sessions (tools/evaluate.py)
 server/logs/
+
+# assignments and forms for the lecturers (name, NIM, signatures): kept local, never pushed
+docs/dosen/
