@@ -745,6 +745,22 @@ def mqtt_on_message(client, userdata, msg):
                 print(f"[mqtt] {dev} is on MQTT, login no longer sent to it")
 
 
+def mqtt_on_connect(client, userdata, flags, reason_code, properties):
+    """Every (re)connect: the broker forgets our topics when it restarts."""
+    if reason_code.is_failure:
+        print(f"[mqtt] broker refused the connection: {reason_code}")
+        return
+    base = cfg['mqtt']['base_topic']
+    client.subscribe([(f"{base}/range", 0), (f"{base}/telemetry", 0),
+                      (f"{base}/status/+", 1)])
+    print(f"[mqtt] listening {'mqtts' if cfg['mqtt'].get('tls') else 'mqtt'}://"
+          f"{cfg['mqtt']['host']}:{cfg['mqtt']['port']} base '{base}'")
+
+
+def mqtt_on_disconnect(client, userdata, flags, reason_code, properties):
+    print(f"[mqtt] disconnected ({reason_code}), trying again")
+
+
 def mqtt_start():
     global mqtt_client
     import paho.mqtt.client as mqtt
@@ -756,14 +772,13 @@ def mqtt_start():
         # MQTTS: system CA store, so the broker certificate and its name are checked
         mqtt_client.tls_set()
     mqtt_client.on_message = mqtt_on_message
-    base = cfg['mqtt']['base_topic']
+    mqtt_client.on_connect = mqtt_on_connect
+    mqtt_client.on_disconnect = mqtt_on_disconnect
+    mqtt_client.reconnect_delay_set(min_delay=1, max_delay=15)
     try:
-        mqtt_client.connect(cfg['mqtt']['host'], cfg['mqtt']['port'], keepalive=30)
-        mqtt_client.subscribe([(f"{base}/range", 0), (f"{base}/telemetry", 0),
-                               (f"{base}/status/+", 1)])
+        # async: a broker that is not up yet (server reboot) is tried again
+        mqtt_client.connect_async(cfg['mqtt']['host'], cfg['mqtt']['port'], keepalive=30)
         mqtt_client.loop_start()
-        print(f"[mqtt] listening {'mqtts' if cfg['mqtt'].get('tls') else 'mqtt'}://"
-              f"{cfg['mqtt']['host']}:{cfg['mqtt']['port']} base '{base}'")
     except Exception as e:
         print(f"[mqtt] failed to start: {e}")
 
